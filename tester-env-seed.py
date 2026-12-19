@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Deterministic seed and check for the evcc tester environment.
 
-tester-env.yaml supplies site, meters, chargers, vehicles, loadpoints and
-tariffs. This script adds what a YAML config cannot: a database-configurable
-loadpoint (needed for the Configuration view), completed charging sessions and
-the 15 minute energy/tariff history of the previous week.
+tester-env.yaml supplies site, meters, chargers, vehicles and loadpoints.
+This script adds what a YAML config cannot: database-configurable devices
+(the Heat pump loadpoint and all tariffs, so the Configuration view can list
+and edit them), completed charging sessions and the 15 minute energy/tariff
+history of the previous week.
 
   tester-env-seed.py sql                    print the seed SQL (stdout)
   tester-env-seed.py check --base-url URL   assert the seeded state via /api
@@ -53,6 +54,27 @@ LOADPOINT_CONFIG = {
     "title": "Heat pump",
     "defaultMode": "pv",
     "ui": {"minTemp": 30, "maxTemp": 70},
+}
+
+# Tariff devices as configs-table rows (class 4 = templates.Tariff), replacing
+# the yaml tariffs block: evcc rejects yaml tariffs alongside UI-managed ones,
+# and only db rows appear as editable cards in the Configuration view.
+# (id, title, product, template, params)
+TARIFFS = [
+    (10, "", "Demo Market Price", "demo-dynamic-grid", {"min": 0.18, "max": 0.41}),
+    (11, "", "Fixed Price", "fixed", {"price": 0.08}),
+    (12, "", "Demo CO₂ Forecast", "demo-co2-forecast", {"base": 350}),
+    (13, "", "Demo PV Forecast", "demo-solar-forecast", {"kwp": 15.5, "sunrise": 7, "sunset": 17}),
+    (14, "Outdoor temperature", "Demo Temperature Forecast", "demo-temperature-forecast", {}),
+]
+TARIFF_IDS = {template: rid for rid, _, _, template, _ in TARIFFS}
+TARIFF_REFS = {
+    "grid": "db:%d" % TARIFF_IDS["demo-dynamic-grid"],
+    "feedIn": "db:%d" % TARIFF_IDS["fixed"],
+    "co2": "db:%d" % TARIFF_IDS["demo-co2-forecast"],
+    "planner": "",
+    "solar": ["db:%d" % TARIFF_IDS["demo-solar-forecast"]],
+    "temperature": "db:%d" % TARIFF_IDS["demo-temperature-forecast"],
 }
 
 
@@ -330,6 +352,24 @@ def loadpoint_config_sql():
     ]
 
 
+def tariff_config_sql():
+    """Replace all db tariffs with the fixed grid/feed-in/CO2/solar/temperature
+    devices and point tariffRefs at them (all enabled)."""
+    out = ["BEGIN;", "DELETE FROM configs WHERE class = 4;"]
+    for rid, title, product, template, params in TARIFFS:
+        value = dict(params, template=template)
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":")).replace("'", "''")
+        out.append(
+            "INSERT INTO configs (id, class, type, disable, title, icon, product, value)"
+            " VALUES (%d, 4, 'template', 0, '%s', '', '%s', '%s');" % (rid, title.replace("'", "''"), product.replace("'", "''"), raw)
+        )
+    refs = json.dumps(TARIFF_REFS, sort_keys=True, separators=(",", ":")).replace("'", "''")
+    out.append("DELETE FROM settings WHERE key = 'tariffRefs';")
+    out.append("INSERT INTO settings (key, value) VALUES ('tariffRefs', '%s');" % refs)
+    out.append("COMMIT;")
+    return out
+
+
 def get_json(base_url, path):
     with urllib.request.urlopen(base_url.rstrip("/") + path, timeout=30) as response:
         return json.load(response)
@@ -466,11 +506,45 @@ def check(base_url):
     if grid is not None and sum(d.get("cost") or 0 for d in grid["data"]) <= 0:
         fail("energy history: grid cost missing (tariff join empty)")
 
+    # Tariffs: db-configured (no yaml tariffs), temperature forecast active and enabled
+    if state.get("tariffs", {}).get("yamlSource"):
+        fail("tariffs: expected UI-managed tariffs (no yamlSource), got %r" % (state.get("tariffs"),))
+    refs = get_json(base_url, "/api/config/tariff")
+    for role, want in TARIFF_REFS.items():
+        if refs.get(role) != want:
+            fail("tariffRefs %s: expected %r, got %r" % (role, want, refs.get(role)))
+    temp_ref = TARIFF_REFS["temperature"]
+    temp_id = int(temp_ref.split(":")[1])
+    devices = {d.get("name"): d for d in get_json(base_url, "/api/config/devices/tariff")}
+    temp = devices.get(temp_ref)
+    if temp is None:
+        fail("temperature tariff %s missing from /api/config/devices/tariff" % temp_ref)
+    else:
+        if temp.get("id") != temp_id:
+            fail("temperature tariff id: expected %r, got %r" % (temp_id, temp.get("id")))
+        if temp.get("deviceTitle") != "Outdoor temperature":
+            fail("temperature tariff title: expected 'Outdoor temperature', got %r" % (temp.get("deviceTitle"),))
+        if temp.get("config", {}).get("template") != "demo-temperature-forecast":
+            fail("temperature tariff template: expected demo-temperature-forecast, got %r" % (temp.get("config"),))
+        if temp.get("deviceDisable"):
+            fail("temperature tariff is disabled after seed")
+    if state.get("tariffTemperature") is None:
+        fail("tariffTemperature is not published (temperature tariff inactive)")
+    for role, rid in (
+        ("grid", TARIFF_REFS["grid"]),
+        ("feedIn", TARIFF_REFS["feedIn"]),
+        ("co2", TARIFF_REFS["co2"]),
+        ("solar", TARIFF_REFS["solar"][0]),
+        ("temperature", temp_ref),
+    ):
+        if rid not in devices:
+            fail("tariff device %s missing from /api/config/devices/tariff" % rid)
+
     if errors:
         for message in errors:
             print("FAIL: " + message, file=sys.stderr)
         return 1
-    print("seed check: %d sessions across %d months, %d days of energy history" % (len(expected), len(months), HISTORY_DAYS))
+    print("seed check: %d sessions across %d months, %d days of energy history, %d tariffs" % (len(expected), len(months), HISTORY_DAYS, len(TARIFFS)))
     return 0
 
 
@@ -484,6 +558,8 @@ def main():
 
     if args.command == "sql":
         for line in loadpoint_config_sql():
+            print(line)
+        for line in tariff_config_sql():
             print(line)
         for line in sessions_sql():
             print(line)

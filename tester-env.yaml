@@ -265,26 +265,8 @@ loadpoints:
   # charger_3 (ui.minTemp 30 / ui.maxTemp 70) and `tester-env seed` restarts
   # evcc so the row is loaded.
 
-tariffs:
-  currency: EUR # three letter ISO-4217 currency code (default EUR)
-  grid:
-    type: template
-    template: demo-dynamic-grid
-    min: 0.18
-    max: 0.41
-  feedin:
-    type: fixed
-    price: 0.08 # EUR/kWh
-  solar:
-    type: template
-    template: demo-solar-forecast
-    kwp: 15.5
-    sunrise: 7
-    sunset: 17
-  co2:
-    type: template
-    template: demo-co2-forecast
-    base: 350
-  temperature:
-    type: template
-    template: demo-temperature-forecast
+# Tariffs are deliberately NOT defined here. evcc rejects yaml tariffs next to
+# UI-managed tariffs, and yaml tariffs render as a read-only legacy card in the
+# Configuration view. tester-env-seed.py writes them as configs-table rows
+# (class 4) plus the tariffRefs setting, so each tariff (including the
+# temperature forecast) is an active, editable card in the tariffs section.

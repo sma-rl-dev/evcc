@@ -54,7 +54,34 @@ move with the wall clock, as in other accepted energy apps.
 
 `./tester-env seed` pipes the SQL from `tester-env-seed.py` into
 `sqlite3 /data/evcc.db` inside the running container (the runtime image ships
-`sqlite3`). It writes three things; everything else comes from the config.
+`sqlite3`). It writes four things; everything else comes from the config.
+
+### Tariffs (database configuration)
+
+`tester-env.yaml` has no `tariffs:` block. evcc rejects yaml tariffs next to
+UI-managed tariffs (`tariffs are configured via UI; having an additional yaml
+config is not allowed`), and yaml tariffs render as a single read-only legacy
+card instead of editable entries. The seed writes all tariffs as `configs`
+rows (class 4) and sets the `tariffRefs` setting:
+
+| id | role | template | title / product | params |
+|----|------|----------|-----------------|--------|
+| 10 | grid | `demo-dynamic-grid` | Demo Market Price | min 0.18, max 0.41 |
+| 11 | feedIn | `fixed` | Fixed Price | price 0.08 |
+| 12 | co2 | `demo-co2-forecast` | Demo CO₂ Forecast | base 350 |
+| 13 | solar | `demo-solar-forecast` | Demo PV Forecast | kwp 15.5, sunrise 7, sunset 17 |
+| 14 | temperature | `demo-temperature-forecast` | Outdoor temperature / Demo Temperature Forecast | defaults |
+
+`tariffRefs` = `{"grid":"db:10","feedIn":"db:11","co2":"db:12","planner":"","solar":["db:13"],"temperature":"db:14"}`.
+All five rows are enabled (`disable` 0), so after `reset -> deploy -> seed`
+`/api/state.tariffs` is `{}` (UI-managed), `/api/config/tariff` returns those
+refs and `/api/config/devices/tariff` lists all five, including `db:14` with
+`deviceTitle` "Outdoor temperature", `config.template`
+`demo-temperature-forecast` and no `deviceDisable`. The Configuration view's
+tariffs section therefore renders an active `Outdoor temperature` card
+(`data-testid="tariff-temperature"`) whose Disabled badge/enable control is
+live, and the forecast temperature curve is published as
+`/api/state.forecast.temperature`. Currency stays the EUR default.
 
 ### Heat pump loadpoint (database configuration)
 
@@ -122,6 +149,9 @@ Stable assertions after `reset -> deploy -> seed`:
 - `/api/state` has 3 loadpoints, exactly one titled `Heat pump`: heating charger
   feature, `ui` 30/70, `minSoc` 0; `/api/config/loadpoints` lists it as
   `db:1` with `id` 1 and the same values.
+- `/api/state.tariffs` is `{}` and `tariffTemperature` is published;
+  `/api/config/tariff` returns the five `db:` refs above and
+  `/api/config/devices/tariff` lists the five enabled tariff rows.
 - `/api/history/energy?aggregate=day` returns 7 day buckets for home/grid/pv/
   battery: pv 203.454 kWh, home 123.896 kWh, grid import 41.501 kWh, battery
   charge 120.303 kWh, with grid cost > 0 from the tariff join.
