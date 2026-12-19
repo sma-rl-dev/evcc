@@ -540,6 +540,20 @@ def check(base_url):
         if rid not in devices:
             fail("tariff device %s missing from /api/config/devices/tariff" % rid)
 
+    # Log area lp-1 (Carport) must be present right after boot/restart
+    carport = [lp for lp in lps if lp.get("title") == "Carport"]
+    if len(carport) != 1:
+        fail("expected exactly 1 loadpoint titled 'Carport', got %d" % len(carport))
+    elif carport[0].get("name") != "lp-1":
+        fail("Carport loadpoint name: expected 'lp-1', got %r" % carport[0].get("name"))
+    areas = get_json(base_url, "/api/system/log/areas")
+    if "lp-1" not in areas:
+        fail("log areas missing lp-1: %r" % (areas,))
+    else:
+        lines = get_json(base_url, "/api/system/log?level=info&area=lp-1&count=10000")
+        if not any("INFO" in l and "loadpoint 1:" in l for l in lines):
+            fail("lp-1 INFO boot lines not returned by /api/system/log")
+
     if errors:
         for message in errors:
             print("FAIL: " + message, file=sys.stderr)

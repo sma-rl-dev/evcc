@@ -36,6 +36,13 @@ No credentials: the container runs `evcc --config /config/tester-env.yaml
 
 ## What is deterministic
 
+- Log levels stay `info` in `tester-env.yaml`. The yaml loadpoints `lp-1`
+  (Carport) and `lp-2` (Garage) log their INFO boot lines ("loadpoint 1:",
+  "vehicle updated", ...) on every start, and the db loadpoint `lp-3` (Heat
+  pump) its own, so after boot/restart `/api/system/log/areas` always lists
+  `lp-1`, `lp-2`, `lp-3` and the Log view area filter offers `lp-1 (Carport)`.
+  `tester-env verify` asserts this.
+
 - `tester-env.yaml` is `cmd/demo.yaml` with the three `Math.random()`
   expressions replaced by constants and the battery SoC / heat pump temperature
   / vehicle SoC drift loops removed. Every poll returns the same values.
